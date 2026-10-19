@@ -2,6 +2,10 @@
 
 Every subscription, in one calm stream. A free, local-first subscription tracker for macOS, Windows and Linux.
 
+<p align="center"><img src=".github/screenshot.png" alt="Subbrook overview: the month's total, paid and still to come" width="440"></p>
+
+**[Download for macOS](https://github.com/erenbekman/subbrook/releases/latest)** · [subbrook.com](https://subbrook.com)
+
 - **Stack:** Tauri 2 · Vue 3 · TypeScript · SQLite (raw SQL through `tauri-plugin-sql`)
 - **No account, no server.** Everything lives in one SQLite file in the app-data folder
   (macOS: `~/Library/Application Support/app.subbrook.desktop/subbrook.db`).
