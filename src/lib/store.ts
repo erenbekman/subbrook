@@ -1,7 +1,9 @@
 import { reactive } from 'vue'
 import * as repo from './db'
 import { chargesBefore, today } from './dates'
+import { nextOnDay, type QuickAdd } from './quickadd'
 import type { Candidate } from './recurring'
+import type { Charge, Missing } from './reconcile'
 import type { Category, FxRate, Payment, PaymentMethod, PaymentMethodKind, PaymentStatus, Settings, Subscription, SubscriptionDraft, Tag } from './types'
 
 /** The one shared state object. Views read it; mutations go through these functions. */
@@ -98,9 +100,23 @@ export async function markPayment(sub: Subscription, dueDate: string, status: Pa
   await load()
 }
 
-export async function importCandidates(candidates: Candidate[]): Promise<number[]> {
-  const ids: number[] = []
-  for (const c of candidates) {
+export interface CheckPlan {
+  confirm: Charge[]
+  reprice: Charge[]
+  skip: Missing[]
+  cancel: number[]
+  add: Candidate[]
+}
+
+export async function applyCheck(plan: CheckPlan): Promise<void> {
+  for (const c of [...plan.confirm, ...plan.reprice]) {
+    const same = c.currency === c.sub.currency
+    await repo.confirmPayment(c.sub.id, c.due, same ? c.amountMinor : c.sub.amount_minor, c.sub.currency)
+  }
+  for (const c of plan.reprice) await repo.saveSubscription({ ...c.sub, amount_minor: c.amountMinor })
+  for (const m of plan.skip) await repo.markPayment(m.sub.id, m.due, m.sub.amount_minor, m.sub.currency, 'skipped')
+  for (const id of plan.cancel) await repo.setStatus(id, 'cancelled')
+  for (const c of plan.add) {
     const category = store.categories.find((cat) => cat.name.toLowerCase() === c.category?.toLowerCase())
     const id = await repo.saveSubscription({
       name: c.name, category_id: category?.id ?? null, payment_method_id: null,
@@ -110,11 +126,24 @@ export async function importCandidates(candidates: Candidate[]): Promise<number[
       reminder_days: store.settings.reminder_days, reminder_time: store.settings.reminder_time,
     })
     for (let i = 0; i < c.dates.length; i++) await repo.recordPayment(id, c.dates[i], c.amounts[i], c.currency)
-    ids.push(id)
   }
-  if (ids.length && !store.settings.onboarded) await saveSetting('onboarded', true)
+  if (plan.add.length && !store.settings.onboarded) await saveSetting('onboarded', true)
   await load()
-  return ids
+}
+
+export async function quickAdd(q: QuickAdd & { amountMinor: number }): Promise<number> {
+  const t = today()
+  const category = store.categories.find((c) => c.name.toLowerCase() === q.service?.category?.toLowerCase())
+  const id = await repo.saveSubscription({
+    name: q.name, category_id: category?.id ?? null, payment_method_id: null,
+    amount_minor: q.amountMinor, currency: q.currency ?? store.settings.currency, interval_unit: q.unit, interval_count: q.count,
+    start_date: t, next_due: q.day ? nextOnDay(q.day, t) : t, trial_ends: null, status: 'active', share_count: 1,
+    usage_per_month: null, website: q.service?.website ?? null, account: null, cancel_url: q.service?.manage_url ?? null,
+    commitment_ends: null, notes: null, reminder_days: store.settings.reminder_days, reminder_time: store.settings.reminder_time,
+  })
+  if (!store.settings.onboarded) await saveSetting('onboarded', true)
+  await load()
+  return id
 }
 
 export function paymentFor(subscriptionId: number, dueDate: string): Payment | undefined {

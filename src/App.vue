@@ -52,7 +52,7 @@ function onSaved(id: number): void {
 }
 
 const views: View[] = ['overview', 'calendar', 'subscriptions', 'categories']
-const VIEW_LABELS: Record<View, string> = { overview: 'Overview', calendar: 'Calendar', subscriptions: 'Subscriptions', categories: 'Categories', settings: 'Settings', import: 'Import' }
+const VIEW_LABELS: Record<View, string> = { overview: 'Overview', calendar: 'Calendar', subscriptions: 'Subscriptions', categories: 'Categories', settings: 'Settings', import: 'Statement check' }
 const paletteOpen = ref(false)
 const shareOpen = ref(false)
 
@@ -60,7 +60,7 @@ const commands = computed<Command[]>(() => [
   { id: 'new', label: 'New subscription', hint: '⌘N', run: openNew },
   ...views.map((v, i) => ({ id: `view-${v}`, label: `Go to ${VIEW_LABELS[v]}`, hint: `⌘${i + 1}`, run: () => { view.value = v } })),
   { id: 'view-settings', label: 'Open Settings', hint: '⌘,', run: () => { view.value = 'settings' } },
-  { id: 'import', label: 'Import bank statement', hint: 'CSV, Excel, PDF', run: () => { view.value = 'import' } },
+  { id: 'import', label: 'Check bank statement', hint: 'CSV, Excel, PDF', run: () => { view.value = 'import' } },
   { id: 'share', label: 'Share as image', hint: 'Poster or receipt', run: () => { shareOpen.value = true } },
   { id: 'export-csv', label: 'Export subscriptions as CSV', hint: 'Export', run: () => { exportFile('csv') } },
   { id: 'export-ics', label: 'Export calendar (.ics)', hint: 'Export', run: () => { exportFile('ics') } },
@@ -79,7 +79,7 @@ function onKey(e: KeyboardEvent): void {
 
 const day = ref(today())
 let timer = 0
-let unlisten: UnlistenFn | null = null
+let unlisten: UnlistenFn[] = []
 
 async function refresh(): Promise<void> {
   await load()
@@ -101,13 +101,16 @@ onMounted(async () => {
   window.addEventListener('focus', refresh)
   timer = window.setInterval(tick, 60_000)
   refresh()
-  unlisten = await listen<number>('open-subscription', (e) => showSubscription(e.payload))
+  unlisten = [
+    await listen<number>('open-subscription', (e) => showSubscription(e.payload)),
+    await listen('subscriptions-changed', () => load()),
+  ]
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('focus', refresh)
   window.clearInterval(timer)
-  unlisten?.()
+  unlisten.forEach((off) => off())
 })
 </script>
 

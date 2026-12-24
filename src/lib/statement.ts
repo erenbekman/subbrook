@@ -94,12 +94,12 @@ export function parseDate(raw: string): string | null {
 const HEADER = {
   date: /^(islem tarihi|tarih|date|completed date|transaction date|booking date|valor)\b/,
   description: /(aciklama|description|islem|merchant|payee|details|detay|isyeri)/,
-  amount: /^(tutar|amount|miktar|islem tutari)/,
+  amount: /^((tl |try )?tutar|amount|miktar|islem tutari)/,
   debit: /^(borc|debit|paid out|cikan)/,
   currency: /^(doviz|para birimi|currency|ccy)\b/,
 }
 
-function findHeader(rows: string[][]): number {
+export function findHeader(rows: string[][]): number {
   for (let i = 0; i < Math.min(rows.length, 40); i++) {
     const cells = rows[i].map(fold)
     const hits = [HEADER.date, HEADER.amount, HEADER.description, HEADER.debit].filter((re) => cells.some((c) => re.test(c))).length
@@ -113,8 +113,7 @@ function column(header: string[], re: RegExp, skip: number[] = []): number {
 }
 
 function ratio(rows: string[][], col: number, test: (s: string) => boolean): number {
-  const cells = rows.map((r) => r[col] ?? '').filter((c) => c)
-  return cells.length ? cells.filter(test).length / cells.length : 0
+  return rows.length ? rows.filter((r) => test(r[col] ?? '')).length / rows.length : 0
 }
 
 export function guessColumns(rows: string[][]): ColumnMap {

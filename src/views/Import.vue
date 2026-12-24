@@ -2,14 +2,17 @@
 import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import ServiceTile from '../components/ServiceTile.vue'
-import { importCandidates, save, store } from '../lib/store'
+import { applyCheck, store } from '../lib/store'
 import { decodeText, guessColumns, parseCsv, toTransactions, type ColumnMap, type Transaction } from '../lib/statement'
 import { detectRecurring, type Candidate } from '../lib/recurring'
+import { checkStatement, type Missing, type StatementCheck } from '../lib/reconcile'
 import { pdfRows } from '../lib/pdf'
 import { sumInPrimary } from '../lib/fx'
 import { CURRENCIES, formatMoney, monthlyMinor } from '../lib/money'
 import { daysBetween, fromISO, today } from '../lib/dates'
 import type { Subscription } from '../lib/types'
+
+type MissingAction = 'leave' | 'skipped' | 'cancelled'
 
 const emit = defineEmits<{ done: [] }>()
 
@@ -22,9 +25,13 @@ const currency = ref(store.settings.currency)
 const busy = ref(false)
 const error = ref('')
 const adjusting = ref(false)
+const check = ref<StatementCheck | null>(null)
 const candidates = ref<Candidate[]>([])
 const selected = ref(new Set<string>())
-const added = ref(0)
+const reprice = ref(new Set<number>())
+const missingActions = ref<Record<string, MissingAction>>({})
+const showPaid = ref(false)
+const summary = ref('')
 
 const transactions = computed<Transaction[]>(() => (map.value ? toTransactions(rows.value, map.value) : []))
 const headers = computed(() => {
@@ -32,19 +39,23 @@ const headers = computed(() => {
   const head = map.value && map.value.headerRow >= 0 ? rows.value[map.value.headerRow] : []
   return Array.from({ length: width }, (_, i) => head[i] || `Column ${i + 1}`)
 })
+function shortDate(iso: string): string {
+  return fromISO(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+function span(from: string, to: string): string {
+  const fmt = (d: string) => fromISO(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return `${fmt(from)} – ${fmt(to)}`
+}
 const range = computed(() => {
   const dates = transactions.value.map((t) => t.date).sort()
-  if (!dates.length) return ''
-  const fmt = (d: string) => fromISO(d).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
-  return `${fmt(dates[0])} – ${fmt(dates[dates.length - 1])}`
+  return dates.length ? span(dates[0], dates[dates.length - 1]) : ''
 })
 const months = computed(() => {
   const dates = transactions.value.map((t) => t.date).sort()
   return dates.length ? Math.max(1, Math.round(daysBetween(dates[0], dates[dates.length - 1]) / 30.4)) : 0
 })
-const fresh = computed(() => candidates.value.filter((c) => !c.trackedId))
-const tracked = computed(() => candidates.value.filter((c) => c.trackedId))
-const chosen = computed(() => fresh.value.filter((c) => selected.value.has(c.key)))
+const chosen = computed(() => candidates.value.filter((c) => selected.value.has(c.key)))
+const attention = computed(() => (check.value ? check.value.priceChanges.length + check.value.missing.length : 0) + candidates.value.length)
 
 function asSubscription(c: Candidate): Subscription {
   return { amount_minor: c.amountMinor, currency: c.currency, interval_unit: c.unit, interval_count: c.intervalCount, share_count: 1 } as Subscription
@@ -56,6 +67,43 @@ const addsPerMonth = computed(() => {
   const byCurrency: Record<string, number> = {}
   for (const i of items) byCurrency[i.currency] = (byCurrency[i.currency] ?? 0) + i.minor
   return Object.entries(byCurrency).map(([c, v]) => formatMoney(v, c)).join(' + ') || formatMoney(0, store.settings.currency)
+})
+
+function missingKey(m: Missing): string {
+  return `${m.sub.id}:${m.due}`
+}
+function actionFor(m: Missing): MissingAction {
+  return missingActions.value[missingKey(m)] ?? 'leave'
+}
+function setAction(m: Missing, action: MissingAction): void {
+  missingActions.value = { ...missingActions.value, [missingKey(m)]: action }
+}
+function change(sub: Subscription, minor: number): string {
+  const pct = Math.round(((minor - sub.amount_minor) / sub.amount_minor) * 100)
+  return `${pct > 0 ? '+' : ''}${pct}%`
+}
+
+const plan = computed(() => {
+  const c = check.value
+  if (!c) return null
+  const reprices = c.priceChanges.filter((x) => reprice.value.has(x.sub.id))
+  const confirm = [...c.paid, ...c.priceChanges.filter((x) => !reprice.value.has(x.sub.id))]
+  const decided = c.missing.filter((m) => actionFor(m) !== 'leave')
+  const cancel = [...new Set(decided.filter((m) => actionFor(m) === 'cancelled').map((m) => m.sub.id))]
+  return { confirm, reprice: reprices, skip: decided, cancel, add: chosen.value }
+})
+const planText = computed(() => {
+  const p = plan.value
+  if (!p) return ''
+  const paid = p.confirm.length + p.reprice.length
+  const skipped = p.skip.filter((m) => !p.cancel.includes(m.sub.id)).length
+  return [
+    paid && `${paid} paid`,
+    p.reprice.length && `${p.reprice.length} ${p.reprice.length === 1 ? 'price' : 'prices'} updated`,
+    skipped && `${skipped} skipped`,
+    p.cancel.length && `${p.cancel.length} cancelled`,
+    p.add.length && `${p.add.length} added`,
+  ].filter(Boolean).join(' · ')
 })
 
 async function readRows(file: File): Promise<string[][]> {
@@ -76,7 +124,7 @@ async function choose(e: Event): Promise<void> {
     map.value = guessColumns(rows.value)
     fileName.value = file.name
     adjusting.value = !transactions.value.length
-    if (!transactions.value.length) error.value = "Couldn't find dated charges automatically. Pick the columns below."
+    if (!transactions.value.length) error.value = "Couldn't find dated charges automatically. Pick the columns above."
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -85,9 +133,14 @@ async function choose(e: Event): Promise<void> {
   }
 }
 
-function findSubscriptions(): void {
-  candidates.value = detectRecurring(transactions.value, store.subscriptions, currency.value, today())
-  selected.value = new Set(candidates.value.filter((c) => !c.trackedId && c.confidence === 'sure').map((c) => c.key))
+function runCheck(): void {
+  const result = checkStatement(transactions.value, store.subscriptions, currency.value)
+  check.value = result
+  candidates.value = detectRecurring(result.unmatched, store.subscriptions, currency.value, today()).filter((c) => !c.trackedId)
+  selected.value = new Set(candidates.value.filter((c) => c.confidence === 'sure').map((c) => c.key))
+  reprice.value = new Set(result.priceChanges.map((c) => c.sub.id))
+  missingActions.value = {}
+  showPaid.value = !attention.value
   rows.value = []
   step.value = 2
 }
@@ -99,11 +152,23 @@ function toggle(key: string): void {
   selected.value = next
 }
 
-async function add(): Promise<void> {
+function toggleReprice(id: number): void {
+  const next = new Set(reprice.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  reprice.value = next
+}
+
+async function apply(): Promise<void> {
+  const p = plan.value
+  if (!p) return
   busy.value = true
   error.value = ''
   try {
-    added.value = (await importCandidates(chosen.value)).length
+    const text = planText.value
+    await applyCheck(p)
+    summary.value = text
+    check.value = null
     candidates.value = []
     step.value = 3
   } catch (err) {
@@ -113,18 +178,13 @@ async function add(): Promise<void> {
   }
 }
 
-async function updatePrice(c: Candidate): Promise<void> {
-  const sub = store.subscriptions.find((s) => s.id === c.trackedId)
-  if (!sub) return
-  await save({ ...sub, amount_minor: c.amountMinor })
-  candidates.value = candidates.value.map((x) => (x.key === c.key ? { ...x, priceChanged: false } : x))
-}
-
 function restart(): void {
   step.value = 1
   fileName.value = ''
   map.value = null
+  check.value = null
   candidates.value = []
+  summary.value = ''
   error.value = ''
 }
 </script>
@@ -133,17 +193,17 @@ function restart(): void {
   <main class="page">
     <div class="head">
       <span class="caption">Step {{ step }} of 3 · {{ ['Choose a statement', 'Review', 'Done'][step - 1] }}</span>
-      <h1 v-if="step === 1" class="figure-l">Import a bank statement</h1>
-      <h1 v-else-if="step === 2" class="figure-l">
-        {{ fresh.length ? `We found ${fresh.length} ${fresh.length === 1 ? 'subscription' : 'subscriptions'} you aren't tracking yet` : 'Nothing new to add' }}
-      </h1>
-      <h1 v-else class="figure-l">Added {{ added }} {{ added === 1 ? 'subscription' : 'subscriptions' }}</h1>
+      <h1 v-if="step === 1" class="figure-l">Check a bank statement</h1>
+      <h1 v-else-if="step === 2" class="figure-l">{{ attention ? `${attention} ${attention === 1 ? 'thing' : 'things'} to look at` : 'Everything matches' }}</h1>
+      <h1 v-else class="figure-l">Statement checked</h1>
       <p v-if="step === 1" class="meta lead">
-        CSV, Excel or PDF exports work. Subbrook looks for charges that repeat on a schedule. The file is read on this computer, never uploaded, and isn't kept.
+        Upload last month's statement as CSV, Excel or PDF. Subbrook marks charges as paid, spots price changes, flags subscriptions that weren't charged and finds ones you aren't tracking.
+        The file is read on this computer, never uploaded, and isn't kept.
       </p>
-      <p v-else-if="step === 2" class="meta lead">
-        From {{ months }} {{ months === 1 ? 'month' : 'months' }} of your statement, these charges repeat on a schedule. Untick anything that isn't a subscription.
+      <p v-else-if="step === 2 && check" class="meta lead">
+        {{ span(check.from, check.to) }} · {{ check.paid.length }} {{ check.paid.length === 1 ? 'charge' : 'charges' }} as expected{{ months > 1 ? ` · ${months} months` : '' }}
       </p>
+      <p v-else-if="step === 3" class="meta lead">{{ summary || 'Nothing changed.' }}</p>
     </div>
 
     <input ref="fileInput" type="file" class="sr-only" accept=".csv,.txt,.xlsx,.xls,.xlsm,.ods,.pdf" aria-label="Statement file" @change="choose" />
@@ -186,7 +246,8 @@ function restart(): void {
           </label>
         </div>
         <div v-if="transactions.length" class="preview">
-          <span class="caption">First charges</span>
+          <span class="caption">Preview · first {{ Math.min(5, transactions.length) }} of {{ transactions.length }} charges</span>
+          <span class="meta">These are all kinds of charges, not subscriptions. Subbrook picks out the subscriptions in the next step.</span>
           <div v-for="(t, i) in transactions.slice(0, 5)" :key="i" class="line">
             <span class="quiet date">{{ t.date }}</span>
             <span class="grow ellipsis">{{ t.description }}</span>
@@ -197,50 +258,90 @@ function restart(): void {
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="actions">
-        <button class="btn btn-primary" :disabled="!transactions.length" @click="findSubscriptions">Find subscriptions</button>
+        <button class="btn btn-primary" :disabled="!transactions.length" @click="runCheck">Check statement</button>
       </div>
     </section>
 
-    <section v-else-if="step === 2" class="stack">
-      <div>
-        <div v-for="c in fresh" :key="c.key" class="row" :class="{ off: !selected.has(c.key) }">
+    <section v-else-if="step === 2 && check" class="stack">
+      <div v-if="check.priceChanges.length" class="group">
+        <h2 class="caption">Price changed · {{ check.priceChanges.length }}</h2>
+        <div v-for="c in check.priceChanges" :key="c.sub.id" class="row" :class="{ off: !reprice.has(c.sub.id) }">
+          <button class="box" :aria-pressed="reprice.has(c.sub.id)" :aria-label="`Update ${c.sub.name} price`" @click="toggleReprice(c.sub.id)">{{ reprice.has(c.sub.id) ? '✓' : '' }}</button>
+          <ServiceTile :name="c.sub.name" :color="c.sub.category_color" :size="36" />
+          <span class="grow">
+            <strong>{{ c.sub.name }}</strong>
+            <span class="meta ellipsis">Charged {{ shortDate(c.date) }} · {{ c.description }}</span>
+          </span>
+          <span class="badge badge-rise">{{ change(c.sub, c.amountMinor) }}</span>
+          <span class="amount"><span class="quiet strike">{{ formatMoney(c.sub.amount_minor, c.sub.currency) }}</span> <strong>{{ formatMoney(c.amountMinor, c.currency) }}</strong></span>
+        </div>
+      </div>
+
+      <div v-if="check.missing.length" class="group">
+        <h2 class="caption">Not on this statement · {{ check.missing.length }}</h2>
+        <div v-for="m in check.missing" :key="missingKey(m)" class="row">
+          <ServiceTile :name="m.sub.name" :color="m.sub.category_color" :size="36" />
+          <span class="grow">
+            <strong>{{ m.sub.name }}</strong>
+            <span class="meta ellipsis">Expected {{ shortDate(m.due) }} · {{ formatMoney(m.sub.amount_minor, m.sub.currency) }} · maybe another card</span>
+          </span>
+          <div class="segmented" role="radiogroup" :aria-label="`${m.sub.name} on ${shortDate(m.due)}`">
+            <button v-for="a in (['leave', 'skipped', 'cancelled'] as const)" :key="a" role="radio" :aria-checked="actionFor(m) === a" @click="setAction(m, a)">
+              {{ { leave: 'Leave', skipped: 'Skipped', cancelled: 'Cancelled' }[a] }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="candidates.length" class="group">
+        <h2 class="caption">Not tracked yet · {{ candidates.length }}</h2>
+        <div v-for="c in candidates" :key="c.key" class="row" :class="{ off: !selected.has(c.key) }">
           <button class="box" :aria-pressed="selected.has(c.key)" :aria-label="`${selected.has(c.key) ? 'Exclude' : 'Include'} ${c.name}`" @click="toggle(c.key)">{{ selected.has(c.key) ? '✓' : '' }}</button>
           <ServiceTile :name="c.name" :color="store.categories.find((x) => x.name === c.category)?.color" :size="36" />
           <span class="grow">
             <strong>{{ c.name }}</strong>
             <span class="meta ellipsis">{{ c.raw }} · {{ c.pattern }}</span>
           </span>
-          <span class="badge" :class="c.confidence === 'sure' ? 'badge-paid' : 'badge-rise'">{{ c.confidence === 'sure' ? 'Sure' : 'Maybe' }}</span>
+          <span class="badge" :class="c.confidence === 'sure' ? 'badge-paid' : 'badge-muted'">{{ c.confidence === 'sure' ? 'Sure' : 'Maybe' }}</span>
           <strong class="amount">{{ formatMoney(c.amountMinor, c.currency) }}</strong>
         </div>
-        <p v-if="!fresh.length" class="meta">No repeating charges that you aren't already tracking. Statements with three or more months find more.</p>
+        <p v-if="chosen.length" class="meta note">Adds <strong>{{ addsPerMonth }}</strong> per month to your total</p>
       </div>
 
-      <div v-if="tracked.length" class="tracked">
-        <span class="caption">Already tracked</span>
-        <div v-for="c in tracked" :key="c.key" class="row">
-          <ServiceTile :name="c.name" :color="store.categories.find((x) => x.name === c.category)?.color" :size="36" />
-          <span class="grow"><strong>{{ c.name }}</strong><span class="meta">{{ c.pattern }}</span></span>
-          <template v-if="c.priceChanged">
-            <span class="badge badge-rise">Price changed</span>
-            <button class="btn" @click="updatePrice(c)">Update to {{ formatMoney(c.amountMinor, c.currency) }}</button>
-          </template>
-          <span v-else class="badge badge-muted">Up to date</span>
+      <div v-if="check.paid.length" class="group">
+        <div class="group-head">
+          <h2 class="caption">Charged as expected · {{ check.paid.length }}</h2>
+          <button class="text-btn" :aria-expanded="showPaid" @click="showPaid = !showPaid">{{ showPaid ? 'Hide' : 'Show' }}</button>
         </div>
+        <template v-if="showPaid">
+          <div v-for="c in check.paid" :key="`${c.sub.id}:${c.due}`" class="row">
+            <ServiceTile :name="c.sub.name" :color="c.sub.category_color" :size="36" />
+            <span class="grow">
+              <strong>{{ c.sub.name }}</strong>
+              <span class="meta ellipsis">{{ shortDate(c.date) }} · {{ c.description }}</span>
+            </span>
+            <span class="badge badge-paid">Paid</span>
+            <strong class="amount">{{ formatMoney(c.amountMinor, c.currency) }}</strong>
+          </div>
+        </template>
       </div>
+
+      <p v-if="!attention && !check.paid.length" class="meta">
+        None of your subscriptions show up on this statement, and no repeating charges were found. Check the columns, or try a statement from the card you pay subscriptions with.
+      </p>
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="actions">
         <button class="btn" @click="restart">Start over</button>
-        <span class="meta push">Adds <strong>{{ addsPerMonth }}</strong> per month to your total</span>
-        <button class="btn btn-primary" :disabled="!chosen.length || busy" @click="add">Add {{ chosen.length }} {{ chosen.length === 1 ? 'subscription' : 'subscriptions' }}</button>
+        <span v-if="planText" class="meta push">{{ planText }}</span>
+        <button class="btn btn-primary" :disabled="!planText || busy" @click="apply">{{ busy ? 'Saving…' : 'Apply' }}</button>
       </div>
     </section>
 
-    <section v-else class="stack">
-      <p class="meta lead">Past charges from the statement are in each subscription's payment history. Check the dates and prices once — statements don't say when a plan renews.</p>
+    <section v-else-if="step === 3" class="stack">
+      <p class="meta lead">Payments are in each subscription's history. Statements don't say when a plan renews, so check the dates of anything new once.</p>
       <div class="actions">
-        <button class="btn" @click="restart">Import another</button>
+        <button class="btn" @click="restart">Check another</button>
         <button class="btn btn-primary" @click="emit('done')">See subscriptions</button>
       </div>
     </section>
@@ -268,9 +369,13 @@ function restart(): void {
 .row.off { opacity: 0.5; }
 .box { width: 24px; height: 24px; flex: none; border-radius: 8px; border: 1.5px solid var(--line-strong); background: transparent; color: transparent; font-size: 13px; font-weight: 700; cursor: pointer; padding: 0; }
 .box[aria-pressed='true'] { border: 0; background: var(--primary); color: var(--on-primary); }
-.amount { width: 110px; text-align: right; }
-.tracked { display: flex; flex-direction: column; }
-.tracked .caption { padding-bottom: 8px; }
+.amount { min-width: 110px; text-align: right; white-space: nowrap; }
+.group { display: flex; flex-direction: column; }
+.group > .caption, .group-head { margin: 0; padding-bottom: 8px; }
+.group-head { display: flex; align-items: center; justify-content: space-between; }
+.group-head .caption { margin: 0; }
+.strike { text-decoration: line-through; font-weight: 500; }
+.note { margin: 0; padding-top: 10px; }
 .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 8px; }
 .actions .btn-primary { margin-left: auto; }
 .push { margin-left: auto; }

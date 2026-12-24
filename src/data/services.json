@@ -9,7 +9,7 @@
   { "id": "icloud", "name": "iCloud+", "category": "Cloud", "website": "icloud.com", "manage_url": "https://apps.apple.com/account/subscriptions", "unit": "month", "match": "icloud" },
   { "id": "apple-other", "name": "Apple subscription", "category": null, "website": "apple.com", "manage_url": "https://apps.apple.com/account/subscriptions", "unit": "month", "match": "apple\\.com/bill|itunes" },
   { "id": "disney", "name": "Disney+", "category": "Entertainment", "website": "disneyplus.com", "manage_url": "https://www.disneyplus.com/account", "unit": "month", "match": "disney" },
-  { "id": "prime", "name": "Amazon Prime", "category": "Shopping & Memberships", "website": "amazon.com.tr", "unit": "month", "match": "prime video|amazon prime|amzn prime|primevideo" },
+  { "id": "prime", "name": "Amazon Prime", "category": "Shopping & Memberships", "website": "amazon.com.tr", "unit": "month", "match": "prime video|amazon ?prime|amzn prime|primevideo" },
   { "id": "exxen", "name": "Exxen", "category": "Entertainment", "website": "exxen.com", "unit": "month", "match": "exxen" },
   { "id": "hbo-max", "name": "HBO Max", "category": "Entertainment", "website": "hbomax.com", "unit": "month", "match": "hbo ?max|blu ?tv" },
   { "id": "gain", "name": "Gain", "category": "Entertainment", "website": "gain.tv", "unit": "month", "match": "\\bgain\\b" },

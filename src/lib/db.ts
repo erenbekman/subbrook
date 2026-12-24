@@ -119,6 +119,14 @@ export async function markPayment(
     [subscriptionId, dueDate, amountMinor, currency, status])
 }
 
+export async function confirmPayment(subscriptionId: number, dueDate: string, amountMinor: number, currency: string): Promise<void> {
+  await (await db()).execute(
+    `INSERT INTO payments (subscription_id, due_date, amount_minor, currency, status) VALUES ($1, $2, $3, $4, 'paid')
+     ON CONFLICT(subscription_id, due_date) DO UPDATE SET amount_minor = excluded.amount_minor, currency = excluded.currency,
+       status = 'paid', recorded_at = datetime('now')`,
+    [subscriptionId, dueDate, amountMinor, currency])
+}
+
 export async function listRates(): Promise<FxRate[]> {
   return (await db()).select<FxRate[]>('SELECT source, rate_date, currency, rate FROM fx_rates ORDER BY rate_date')
 }

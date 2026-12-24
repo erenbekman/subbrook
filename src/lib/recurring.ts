@@ -19,7 +19,6 @@ export interface Candidate {
   startDate: string
   nextDue: string
   trackedId: number | null
-  priceChanged: boolean
 }
 
 
@@ -100,7 +99,7 @@ export function detectRecurring(
 
     let confidence: Candidate['confidence'] | null = null
     if (regular && stable && (g.known || txs.length >= 3)) confidence = 'sure'
-    else if (regular && (g.known || stable || cadence!.unit !== 'week')) confidence = 'maybe'
+    else if (regular && (g.known || cadence!.unit !== 'week')) confidence = 'maybe'
     else if (g.known && !gaps.length) confidence = 'maybe'
     if (!confidence) continue
 
@@ -120,7 +119,6 @@ export function detectRecurring(
       pattern: `${label}${txs.length > 1 ? `, ${txs.length}×` : ''}${stable ? '' : ', amount varies'}`,
       confidence, startDate: txs[0].date, nextDue: next,
       trackedId: existing?.id ?? null,
-      priceChanged: !!existing && existing.currency === currency && Math.abs(existing.amount_minor - amountMinor) > existing.amount_minor * 0.02,
     })
   }
 

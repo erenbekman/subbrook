@@ -212,11 +212,11 @@ function saveTime(): void {
     <section class="row" aria-labelledby="set-data">
       <div class="label">
         <h2 id="set-data" class="heading">Your data</h2>
-        <span class="meta">Import a bank statement, or take your subscriptions elsewhere. The calendar file is a one-time snapshot — export it again after changes.</span>
+        <span class="meta">Check a bank statement, or take your subscriptions elsewhere. The calendar file is a one-time snapshot — export it again after changes.</span>
         <span v-if="exportStatus" class="meta" role="status">{{ exportStatus }}</span>
       </div>
       <div class="data-actions">
-        <button class="btn" @click="emit('import')">Import statement</button>
+        <button class="btn" @click="emit('import')">Check statement</button>
         <button class="btn" @click="saveExport('csv')">Export CSV</button>
         <button class="btn" @click="saveExport('ics')">Export calendar</button>
       </div>

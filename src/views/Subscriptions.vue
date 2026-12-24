@@ -164,7 +164,7 @@ const perUse = computed(() => {
         <div class="head">
           <h1 id="subs-title" class="title">Subscriptions</h1>
           <span class="quiet">{{ store.subscriptions.filter((s) => s.status === 'active').length }} active</span>
-          <button class="btn push" @click="emit('import')">Import</button>
+          <button class="btn push" @click="emit('import')">Check statement</button>
           <button class="btn btn-primary" @click="emit('add')">Add</button>
         </div>
         <template v-if="store.subscriptions.length">

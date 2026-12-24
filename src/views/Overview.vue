@@ -99,7 +99,7 @@ const ticks = computed(() => [1, 8, 15, 22, 29].filter((d) => d <= daysInMonth.v
       <h1 class="title">Nothing to track yet</h1>
       <p class="meta">Add your first subscription and Subbrook will show what you pay, and when.</p>
       <div class="empty-actions">
-        <button class="btn" @click="emit('import')">Import a bank statement</button>
+        <button class="btn" @click="emit('import')">Check a bank statement</button>
         <button class="btn btn-primary" @click="emit('add')">Add subscription</button>
       </div>
     </section>

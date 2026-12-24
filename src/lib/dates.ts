@@ -56,19 +56,15 @@ export function chargesBefore(sub: Subscription, before: string): { dates: strin
 /** Every charge of `sub` between two dates, inclusive. Steps back from next_due for past dates. */
 export function occurrencesBetween(sub: Subscription, from: string, to: string): Occurrence[] {
   if (sub.status !== 'active') return []
+  const chargeAt = (k: number): string => addInterval(sub.next_due, sub.interval_unit, sub.interval_count * k)
+  const earliest = from > sub.start_date ? from : sub.start_date
   const out: Occurrence[] = []
-  let d = sub.next_due
+  let k = 0
   let guard = 0
-  // walk back to the first charge on or after `from`, never before the start date
-  while (d > from && guard++ < 1000) {
-    const prev = addInterval(d, sub.interval_unit, -sub.interval_count)
-    if (prev < from || prev < sub.start_date) break
-    d = prev
-  }
-  while (d < from && guard++ < 2000) d = addInterval(d, sub.interval_unit, sub.interval_count)
-  while (d <= to && guard++ < 3000) {
+  while (chargeAt(k) > from && chargeAt(k - 1) >= earliest && guard++ < 1000) k--
+  while (chargeAt(k) < from && guard++ < 2000) k++
+  for (let d = chargeAt(k); d <= to && guard++ < 3000; d = chargeAt(++k)) {
     out.push({ sub, date: d, isTrialEnd: !!sub.trial_ends && d === sub.trial_ends, status: null })
-    d = addInterval(d, sub.interval_unit, sub.interval_count)
   }
   return out
 }

@@ -40,7 +40,9 @@ Open items:
 - Bank presets (Garanti BBVA, İş, Akbank, Yapı Kredi) — waiting for anonymized sample exports.
 - Service catalog (Netflix, ChatGPT, … with plans and prices) as a bundled JSON in the repo; no network fetch.
 - Family use: shared DB through an iCloud Drive / Dropbox folder. Needs a design + pre-mortem before code (SQLite must not be written by two Macs at once).
-- Deferred: tray "Quick add" (free-text parser), "Category ▾" filter in Subscriptions.
+- Deferred: "Category ▾" filter in Subscriptions.
+- Statement check (`src/lib/reconcile.ts`): matches a statement against expected charges — marks paid, offers price updates, flags missing charges (Leave / Skipped / Cancelled), suggests untracked recurring charges.
+- Menu-bar popover lists all active subscriptions and has a one-line quick add (`src/lib/quickadd.ts`: "Netflix 229 15" → catalog service, price, currency, cycle, payment day).
 - Known limit: a stored `next_due` clamped to a short month (31 → 28 Feb) keeps the shorter day; fixing it needs a billing-day column.
 - Notifications need a bundled `.app` to show reliably (`npm run tauri build -- --debug --bundles app`).
 
