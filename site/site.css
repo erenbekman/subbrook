@@ -75,6 +75,7 @@ a:not(.btn) { color: var(--brand); }
   .wrap { padding-inline: 16px; }
   .nav { gap: 16px; }
   .hero { padding-top: 24px; gap: 40px; }
+  .dock-item.wide { display: none; }
   .river { height: 120px; }
   .river .line { top: 60px; }
   .disc.up { top: calc(60px - var(--size) / 2 - 8px); }
